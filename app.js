@@ -32,25 +32,30 @@ function link(c){
   conn=c;
   c.on('open',()=>{status('কানেক্টেড ✔','ok');pump()});
   c.on('data',onData);
-  c.on('close',()=>{if(conn===c){conn=null;status('ওয়েটিং…','wait');again()}});
+  c.on('close',()=>{okW&&okW(null);if(ackW){const r=ackW;ackW=null;r()}if(conn===c){conn=null;status('ওয়েটিং…','wait');again()}});
   c.on('error',()=>{});
 }
 
 // ---------- পাঠানো ----------
+let okW=null, ackW=null, acked=0;
+const fmt=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB';
 function addRow(label){
   const d=document.createElement('div');d.className='t';
   d.innerHTML='<div class="nm"><b></b><span class="pc">0%</span></div><div class="bar"><i></i></div><div class="inf"></div>';
   d.querySelector('b').textContent=label;$('#transfers').prepend(d);
-  return(done,total,speed,link)=>{
+  const inf=d.querySelector('.inf');
+  const f=(done,total,speed,ext)=>{
     const p=total?Math.floor(done/total*100):100;
     d.querySelector('i').style.width=p+'%';d.querySelector('.pc').textContent=p+'%';
-    const inf=d.querySelector('.inf');
     inf.textContent=`${fmt(done)} / ${fmt(total)} • ${speed.toFixed(2)} MB/s`;
-    if(link){inf.append(' • ',link)}
+    if(ext)inf.append(' • ',ext);
   };
+  f.inf=inf;return f;
 }
-const fmt=n=>n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB';
-function addFiles(list){queue.push(...list);pump()}
+function addFiles(list){
+  list=list.filter(f=>{if(f.size===0){alert('"'+f.name+'" এর সাইজ ০ — ফোল্ডার হলে আগে ZIP করুন');return false}return true});
+  queue.push(...list);pump();
+}
 async function pump(){
   if(busy||!conn||!conn.open)return;busy=true;
   while(queue.length&&conn&&conn.open){
@@ -60,19 +65,24 @@ async function pump(){
 }
 async function sendFile(f){
   const c=conn,dc=c.dataChannel;dc.bufferedAmountLowThreshold=1<<20;
+  const up=addRow('↑ '+f.name);up(0,f.size,0);
   c.send(JSON.stringify({t:'f',n:f.name,s:f.size,y:f.type}));
-  const up=addRow('↑ '+f.name);let off=0,t0=performance.now(),lu=0;
-  up(0,f.size,0);
+  up.inf.textContent='রিসিভারের অপেক্ষা… (অপর ডিভাইসে সেভ বাটন চাপতে হতে পারে)';
+  const ok=await new Promise(r=>okW=r);okW=null;
+  if(ok===null||!c.open)throw new Error('closed');
+  if(!ok){up.inf.textContent='রিসিভার বাতিল করেছে';return}
+  acked=0;let off=0,t0=performance.now(),lu=0;
   while(off<f.size){
     if(!c.open)throw new Error('closed');
     if(dc.bufferedAmount>4<<20)await new Promise(r=>dc.addEventListener('bufferedamountlow',r,{once:true}));
+    while(off-acked>32<<20&&c.open)await new Promise(r=>ackW=r);
     const buf=await f.slice(off,off+CHUNK).arrayBuffer();
     c.send(buf);off+=buf.byteLength;
     const now=performance.now();
     if(now-lu>120){lu=now;up(off,f.size,off/1048576/((now-t0)/1000))}
   }
   c.send(JSON.stringify({t:'e'}));
-  up(f.size,f.size,f.size/1048576/Math.max((performance.now()-t0)/1000,.001));
+  up(f.size,f.size,f.size/1048576/Math.max((performance.now()-t0)/1000,.001),'✔ পাঠানো শেষ');
 }
 $('#file').onchange=e=>{addFiles([...e.target.files]);e.target.value=''};
 const dz=$('#drop');
@@ -81,26 +91,51 @@ const dz=$('#drop');
 dz.addEventListener('drop',e=>addFiles([...e.dataTransfer.files]));
 
 // ---------- রিসিভ ----------
+const BIG=256<<20;
+const send=o=>conn&&conn.open&&conn.send(JSON.stringify(o));
 function onData(d){
   if(typeof d==='string'){
     const m=JSON.parse(d);
     if(m.t==='x')return addText(m.v);
-    if(m.t==='f'){rx={n:m.n,s:m.s,y:m.y,parts:[],got:0,t0:performance.now(),lu:0,up:addRow('↓ '+m.n)};rx.up(0,m.s,0);
-      if(m.s===0){}}
-    else if(m.t==='e'&&rx){finish()}
-  }else if(rx){
-    rx.parts.push(d);rx.got+=d.byteLength;
-    const now=performance.now();
-    if(now-rx.lu>120){rx.lu=now;rx.up(rx.got,rx.s,rx.got/1048576/((now-rx.t0)/1000))}
-  }
+    if(m.t==='ok'){okW&&okW(true);return}
+    if(m.t==='no'){okW&&okW(false);return}
+    if(m.t==='a'){acked=m.n;if(ackW){const r=ackW;ackW=null;r()}return}
+    if(m.t==='f')return begin(m);
+    if(m.t==='e'&&rx)return finish();
+  }else if(rx)chunk(d);
 }
-function finish(){
-  const blob=new Blob(rx.parts,{type:rx.y||'application/octet-stream'});
-  const url=URL.createObjectURL(blob);
-  const a=document.createElement('a');a.href=url;a.download=rx.n;a.textContent='⬇ Download';
-  rx.up(rx.s,rx.s,rx.got/1048576/Math.max((performance.now()-rx.t0)/1000,.001),a);
+function begin(m){
+  const r=rx={n:m.n,s:m.s,y:m.y,parts:[],got:0,wr:0,la:0,t0:performance.now(),lu:0,up:addRow('↓ '+m.n),w:null,chain:Promise.resolve()};
+  r.up(0,m.s,0);
+  if(m.s>=BIG&&window.showSaveFilePicker){
+    const b=document.createElement('button');b.textContent='💾 সেভ করে রিসিভ শুরু করুন';
+    b.onclick=async()=>{
+      try{const h=await showSaveFilePicker({suggestedName:m.n});r.w=await h.createWritable();b.remove();r.t0=performance.now();send({t:'ok'})}
+      catch(e){b.remove();r.up.inf.textContent='বাতিল';rx=null;send({t:'no'})}
+    };
+    r.up.inf.after(b);
+  }else send({t:'ok'});
+}
+function chunk(d){
+  const r=rx;r.got+=d.byteLength;
+  if(r.w){
+    r.chain=r.chain.then(()=>r.w.write(d)).then(()=>{r.wr+=d.byteLength;if(r.wr-r.la>=4<<20){r.la=r.wr;send({t:'a',n:r.wr})}});
+  }else if(r.got-r.la>=4<<20){r.la=r.got;send({t:'a',n:r.got})}
+  const now=performance.now();
+  if(now-r.lu>120){r.lu=now;r.up(r.got,r.s,r.got/1048576/((now-r.t0)/1000))}
+}
+async function finish(){
+  const r=rx;rx=null;
+  const sp=()=>r.got/1048576/Math.max((performance.now()-r.t0)/1000,.001);
+  if(r.w){
+    try{await r.chain;await r.w.close();r.up(r.s,r.s,sp(),'✔ ডিস্কে সেভ হয়েছে')}
+    catch(e){r.up(r.got,r.s,sp(),'❌ সেভ ব্যর্থ: '+e.message)}
+    return;
+  }
+  const blob=new Blob(r.parts,{type:r.y||'application/octet-stream'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=r.n;a.textContent='⬇ Download';
+  r.up(r.s,r.s,sp(),a);
   if($('#auto').checked)a.click();
-  rx=null;
 }
 
 // ---------- টেক্সট ----------
