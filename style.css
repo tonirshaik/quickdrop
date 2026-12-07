@@ -22,3 +22,4 @@ button:active{opacity:.8}textarea+button{margin-top:8px;width:100%}
 .msg{margin-top:10px;background:var(--bg);border-radius:10px;padding:10px;display:flex;gap:8px;align-items:flex-start}
 .msg span{flex:1;white-space:pre-wrap;word-break:break-word}.msg button{padding:6px 12px}
 .t button{margin-top:8px;width:100%}
+#pickDir{margin-top:10px;width:100%}
