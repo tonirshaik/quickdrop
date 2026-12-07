@@ -30,7 +30,8 @@ function tryRole(role){
 }
 function link(c){
   conn=c;
-  c.on('open',()=>{status('কানেক্টেড ✔','ok');pump()});
+  c.on('open',()=>{status('কানেক্টেড ✔','ok');pump();
+    setTimeout(async()=>{const t=await netType(c);if(t&&conn===c)status('কানেক্টেড ✔ • '+t,'ok')},1500)});
   c.on('data',onData);
   c.on('close',()=>{SF=null;DH=null;RF=null;okW&&okW(null);if(ackW){const r=ackW;ackW=null;r()}if(conn===c){conn=null;status('ওয়েটিং…','wait');again()}});
   c.on('error',()=>{});
@@ -212,3 +213,15 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 addEventListener('online',start);
 addEventListener('pagehide',()=>{try{peer&&peer.destroy()}catch(e){}});
 start();
+
+async function netType(c){
+  try{
+    const st=await c.peerConnection.getStats();let pair=null;
+    st.forEach(r=>{if(r.type==='transport'&&r.selectedCandidatePairId)pair=st.get(r.selectedCandidatePairId)});
+    if(!pair)st.forEach(r=>{if(r.type==='candidate-pair'&&r.nominated&&r.state==='succeeded')pair=r});
+    if(!pair)return '';
+    const t=[st.get(pair.localCandidateId),st.get(pair.remoteCandidateId)].map(x=>x&&x.candidateType);
+    if(t.includes('relay'))return 'Relay (ধীর)';
+    return t.every(x=>x==='host')?'LAN (দ্রুত)':'Direct';
+  }catch(e){return ''}
+}
