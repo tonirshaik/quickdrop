@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#002B36">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<title>QuickDrop</title>
+</head>
+<body>
+<header>
+  <h1>⚡ QuickDrop</h1>
+  <div id="status" class="pill wait">শুরু হচ্ছে…</div>
+</header>
+<main>
+  <section class="card">
+    <h2>রুম আইডি (দুই ডিভাইসে একই দিন)</h2>
+    <div class="row">
+      <input id="room" autocomplete="off" spellcheck="false">
+      <button id="saveRoom">সেভ</button>
+    </div>
+    <label class="sw"><input type="checkbox" id="auto" checked> Auto-Download Received Files</label>
+    <button id="install" hidden>📲 Install App</button>
+  </section>
+
+  <section class="card">
+    <h2>ফাইল পাঠান</h2>
+    <label id="drop" class="drop">
+      <input type="file" id="file" multiple hidden>
+      ফাইল সিলেক্ট করুন বা এখানে ড্র্যাগ করে ছাড়ুন
+    </label>
+    <div id="transfers"></div>
+  </section>
+
+  <section class="card">
+    <h2>টেক্সট / লিংক</h2>
+    <textarea id="txt" rows="3" placeholder="এখানে লিখুন…"></textarea>
+    <button id="sendTxt">Send Text</button>
+    <div id="texts"></div>
+  </section>
+</main>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

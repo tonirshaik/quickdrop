@@ -1,0 +1,125 @@
+const $=s=>document.querySelector(s);
+const CHUNK=64*1024, PFX='quickdrop-v1-';
+let room=localStorage.getItem('qd_room'), peer, conn, timer, rx=null, queue=[], busy=false;
+if(!room){room=[...crypto.getRandomValues(new Uint8Array(8))].map(b=>(b%36).toString(36)).join('');localStorage.setItem('qd_room',room)}
+$('#room').value=room;
+$('#auto').checked=localStorage.getItem('qd_auto')!=='0';
+$('#auto').onchange=e=>localStorage.setItem('qd_auto',e.target.checked?'1':'0');
+$('#saveRoom').onclick=()=>{const v=$('#room').value.trim().toLowerCase().replace(/[^a-z0-9-]/g,'');
+  if(v.length<4)return alert('কমপক্ষে ৪ অক্ষরের রুম আইডি দিন');
+  room=v;localStorage.setItem('qd_room',v);start()};
+
+function status(t,c){const s=$('#status');s.textContent=t;s.className='pill '+c}
+function again(){clearTimeout(timer);timer=setTimeout(start,3000)}
+
+// প্রথম ডিভাইস = A (হোস্ট), পরেরটা = B (A-তে কানেক্ট করে)
+function start(){
+  clearTimeout(timer);try{peer&&peer.destroy()}catch(e){}
+  conn=null;status('ওয়েটিং…','wait');tryRole('A');
+}
+function tryRole(role){
+  const p=new Peer(PFX+room+'-'+role);peer=p;
+  p.on('open',()=>{if(role==='B')link(p.connect(PFX+room+'-A',{reliable:true,serialization:'raw'}))});
+  p.on('connection',c=>{if(conn&&conn.open){c.close();return}link(c)});
+  p.on('disconnected',()=>{if(!p.destroyed)try{p.reconnect()}catch(e){}});
+  p.on('error',e=>{
+    if(p!==peer)return;
+    if(e.type==='unavailable-id'){p.destroy();if(role==='A')tryRole('B');else{status('রুম ভর্তি / ওয়েটিং…','wait');again()}}
+    else{status('ওয়েটিং…','wait');again()}
+  });
+}
+function link(c){
+  conn=c;
+  c.on('open',()=>{status('কানেক্টেড ✔','ok');pump()});
+  c.on('data',onData);
+  c.on('close',()=>{if(conn===c){conn=null;status('ওয়েটিং…','wait');again()}});
+  c.on('error',()=>{});
+}
+
+// ---------- পাঠানো ----------
+function addRow(label){
+  const d=document.createElement('div');d.className='t';
+  d.innerHTML='<div class="nm"><b></b><span class="pc">0%</span></div><div class="bar"><i></i></div><div class="inf"></div>';
+  d.querySelector('b').textContent=label;$('#transfers').prepend(d);
+  return(done,total,speed,link)=>{
+    const p=total?Math.floor(done/total*100):100;
+    d.querySelector('i').style.width=p+'%';d.querySelector('.pc').textContent=p+'%';
+    const inf=d.querySelector('.inf');
+    inf.textContent=`${fmt(done)} / ${fmt(total)} • ${speed.toFixed(2)} MB/s`;
+    if(link){inf.append(' • ',link)}
+  };
+}
+const fmt=n=>n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB';
+function addFiles(list){queue.push(...list);pump()}
+async function pump(){
+  if(busy||!conn||!conn.open)return;busy=true;
+  while(queue.length&&conn&&conn.open){
+    try{await sendFile(queue[0]);queue.shift()}catch(e){break}
+  }
+  busy=false;
+}
+async function sendFile(f){
+  const c=conn,dc=c.dataChannel;dc.bufferedAmountLowThreshold=1<<20;
+  c.send(JSON.stringify({t:'f',n:f.name,s:f.size,y:f.type}));
+  const up=addRow('↑ '+f.name);let off=0,t0=performance.now(),lu=0;
+  up(0,f.size,0);
+  while(off<f.size){
+    if(!c.open)throw new Error('closed');
+    if(dc.bufferedAmount>4<<20)await new Promise(r=>dc.addEventListener('bufferedamountlow',r,{once:true}));
+    const buf=await f.slice(off,off+CHUNK).arrayBuffer();
+    c.send(buf);off+=buf.byteLength;
+    const now=performance.now();
+    if(now-lu>120){lu=now;up(off,f.size,off/1048576/((now-t0)/1000))}
+  }
+  c.send(JSON.stringify({t:'e'}));
+  up(f.size,f.size,f.size/1048576/Math.max((performance.now()-t0)/1000,.001));
+}
+$('#file').onchange=e=>{addFiles([...e.target.files]);e.target.value=''};
+const dz=$('#drop');
+['dragenter','dragover'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.add('over')}));
+['dragleave','drop'].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();dz.classList.remove('over')}));
+dz.addEventListener('drop',e=>addFiles([...e.dataTransfer.files]));
+
+// ---------- রিসিভ ----------
+function onData(d){
+  if(typeof d==='string'){
+    const m=JSON.parse(d);
+    if(m.t==='x')return addText(m.v);
+    if(m.t==='f'){rx={n:m.n,s:m.s,y:m.y,parts:[],got:0,t0:performance.now(),lu:0,up:addRow('↓ '+m.n)};rx.up(0,m.s,0);
+      if(m.s===0){}}
+    else if(m.t==='e'&&rx){finish()}
+  }else if(rx){
+    rx.parts.push(d);rx.got+=d.byteLength;
+    const now=performance.now();
+    if(now-rx.lu>120){rx.lu=now;rx.up(rx.got,rx.s,rx.got/1048576/((now-rx.t0)/1000))}
+  }
+}
+function finish(){
+  const blob=new Blob(rx.parts,{type:rx.y||'application/octet-stream'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=rx.n;a.textContent='⬇ Download';
+  rx.up(rx.s,rx.s,rx.got/1048576/Math.max((performance.now()-rx.t0)/1000,.001),a);
+  if($('#auto').checked)a.click();
+  rx=null;
+}
+
+// ---------- টেক্সট ----------
+$('#sendTxt').onclick=()=>{
+  const v=$('#txt').value;if(!v.trim())return;
+  if(!conn||!conn.open)return alert('কানেক্ট হয়নি');
+  conn.send(JSON.stringify({t:'x',v}));$('#txt').value='';
+};
+function addText(v){
+  const d=document.createElement('div');d.className='msg';
+  const s=document.createElement('span');s.textContent=v;
+  const b=document.createElement('button');b.textContent='Copy';
+  b.onclick=async()=>{try{await navigator.clipboard.writeText(v)}catch(e){const t=document.createElement('textarea');t.value=v;document.body.append(t);t.select();document.execCommand('copy');t.remove()}b.textContent='✔';setTimeout(()=>b.textContent='Copy',1200)};
+  d.append(s,b);$('#texts').prepend(d);
+}
+
+// ---------- PWA ----------
+let dp;addEventListener('beforeinstallprompt',e=>{e.preventDefault();dp=e;$('#install').hidden=false});
+$('#install').onclick=()=>{dp&&dp.prompt();$('#install').hidden=true};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+addEventListener('online',start);
+start();
