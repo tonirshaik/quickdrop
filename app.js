@@ -18,7 +18,7 @@ function start(){
   conn=null;status('ওয়েটিং…','wait');tryRole('A');
 }
 function tryRole(role){
-  const p=new Peer(PFX+room+'-'+role);peer=p;
+  const p=role==='A'?new Peer(PFX+room+'-A'):new Peer();peer=p;
   p.on('open',()=>{if(role==='B')link(p.connect(PFX+room+'-A',{reliable:true,serialization:'raw'}))});
   p.on('connection',c=>{if(conn&&conn.open){c.close();return}link(c)});
   p.on('disconnected',()=>{if(!p.destroyed)try{p.reconnect()}catch(e){}});
@@ -210,4 +210,5 @@ let dp;addEventListener('beforeinstallprompt',e=>{e.preventDefault();dp=e;$('#in
 $('#install').onclick=()=>{dp&&dp.prompt();$('#install').hidden=true};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 addEventListener('online',start);
+addEventListener('pagehide',()=>{try{peer&&peer.destroy()}catch(e){}});
 start();
