@@ -1,5 +1,5 @@
 const $=s=>document.querySelector(s);
-const CHUNK=64*1024, PFX='quickdrop-v1-';
+const CHUNK=128*1024, PFX='quickdrop-v1-';
 let room=localStorage.getItem('qd_room'), peer, conn, timer, rx=null, queue=[], busy=false;
 if(!room){room=[...crypto.getRandomValues(new Uint8Array(8))].map(b=>(b%36).toString(36)).join('');localStorage.setItem('qd_room',room)}
 $('#room').value=room;
@@ -38,7 +38,7 @@ function link(c){
 }
 
 // ---------- পাঠানো ----------
-let okW=null, ackW=null, acked=0, SF=null, DH=null, RF=null;
+let okW=null, ackW=null, acked=0, ackedK=0, SF=null, DH=null, RF=null;
 function folderUp(){const w=(done,total,speed,ext)=>{const d=SF.done+done;SF.up(d,SF.total,d/1048576/Math.max((performance.now()-SF.t0)/1000,.001),ext&&String(ext).startsWith('❌')?ext:null)};w.inf=SF.up.inf;return w}
 const fmt=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB';
 function addRow(label){
@@ -73,20 +73,21 @@ async function sendFile(f){
     const ok0=await new Promise(r=>okW=r);okW=null;
     if(ok0===null||!c.open)throw new Error('closed');
     if(!ok0){row.inf.textContent='রিসিভার ফোল্ডার নিতে পারছে না বা বাতিল করেছে — ZIP করে পাঠান';SF=null;return}
-    SF={up:row,total:f._fo.s,done:0,n:0,c:f._fo.c,t0:performance.now()};
+    SF={up:row,total:f._fo.s,done:0,n:0,c:f._fo.c,t0:performance.now(),sent:0,sn:0};acked=0;ackedK=0;
   }
   if(f._p&&!SF)return;
   const up=f._p?folderUp():addRow('↑ '+f.name);up(0,f.size,0);
+  if(f._p){while(SF.sn-ackedK>48&&c.open)await new Promise(r=>ackW=r);SF.sn++}
   c.send(JSON.stringify({t:'f',n:f.name,s:f.size,y:f.type,p:f._p}));
   up.inf.textContent='রিসিভারের অপেক্ষা… (অপর ডিভাইসে সেভ বাটন চাপতে হতে পারে)';
-  const ok=await new Promise(r=>okW=r);okW=null;
+  const ok=f._p?true:await new Promise(r=>okW=r);okW=null;
   if(ok===null||!c.open)throw new Error('closed');
   if(!ok){up.inf.textContent='রিসিভার বাতিল করেছে';return}
-  acked=0;let off=0,t0=performance.now(),lu=0;
+  if(!f._p)acked=0;let off=0,t0=performance.now(),lu=0;
   while(off<f.size){
     if(!c.open)throw new Error('closed');
     if(dc.bufferedAmount>4<<20)await new Promise(r=>dc.addEventListener('bufferedamountlow',r,{once:true}));
-    while(off-acked>32<<20&&c.open)await new Promise(r=>ackW=r);
+    while((f._p?SF.sent+off:off)-acked>64<<20&&c.open)await new Promise(r=>ackW=r);
     const buf=await f.slice(off,off+CHUNK).arrayBuffer();
     c.send(buf);off+=buf.byteLength;
     const now=performance.now();
@@ -94,7 +95,7 @@ async function sendFile(f){
   }
   c.send(JSON.stringify({t:'e'}));
   up(f.size,f.size,f.size/1048576/Math.max((performance.now()-t0)/1000,.001),'✔ পাঠানো শেষ');
-  if(f._p&&SF){SF.done+=f.size;SF.n++;if(SF.n>=SF.c)SF.up(SF.total,SF.total,SF.total/1048576/Math.max((performance.now()-SF.t0)/1000,.001),'✔ ফোল্ডার পাঠানো শেষ')}
+  if(f._p&&SF){SF.sent+=f.size;SF.done+=f.size;SF.n++;if(SF.n>=SF.c)SF.up(SF.total,SF.total,SF.total/1048576/Math.max((performance.now()-SF.t0)/1000,.001),'✔ ফোল্ডার পাঠানো শেষ')}
 }
 $('#file').onchange=e=>{addFiles([...e.target.files]);e.target.value=''};
 const dz=$('#drop');
@@ -151,13 +152,18 @@ function onData(d){
     if(m.t==='x')return addText(m.v);
     if(m.t==='ok'){okW&&okW(true);return}
     if(m.t==='no'){okW&&okW(false);return}
-    if(m.t==='a'){acked=m.n;if(ackW){const r=ackW;ackW=null;r()}return}
+    if(m.t==='a'){acked=m.n;if(m.k!=null)ackedK=m.k;if(ackW){const r=ackW;ackW=null;r()}return}
     if(m.t==='fo')return folderIn(m);
     if(m.t==='f')return begin(m);
     if(m.t==='e'&&rx)return finish();
   }else if(rx)chunk(d);
 }
 function begin(m){
+  if(m.p&&RF&&DH){
+    const r=rx={fp:1,s:m.s,w:null,bad:0,chain:null};
+    r.chain=openIn(m.p).then(w=>{r.w=w}).catch(()=>{r.bad=1});
+    return;
+  }
   const r=rx={n:m.n,s:m.s,y:m.y,parts:[],got:0,wr:0,la:0,t0:performance.now(),lu:0,up:m.p&&RF?recvUp():addRow('↓ '+m.n),w:null,chain:Promise.resolve()};
   r.up(0,m.s,0);
   if(m.p){if(!DH){rx=null;send({t:'no'});return}openIn(m.p).then(w=>{r.w=w;r.f=1;send({t:'ok'})}).catch(()=>{rx=null;send({t:'no'})})}
@@ -171,6 +177,13 @@ function begin(m){
   }else send({t:'ok'});
 }
 function chunk(d){
+  if(rx.fp){
+    const r=rx,L=d.byteLength;RF.got=(RF.got||0)+L;
+    r.chain=r.chain.then(()=>r.w&&r.w.write(d)).catch(()=>{r.bad=1}).then(()=>{RF.wr=(RF.wr||0)+L;if(RF.wr-(RF.la||0)>=4<<20){RF.la=RF.wr;send({t:'a',n:RF.wr,k:RF.n})}});
+    const now=performance.now();
+    if(now-(RF.lu||0)>120){RF.lu=now;RF.up(RF.got,RF.total,RF.got/1048576/Math.max((now-RF.t0)/1000,.001))}
+    return;
+  }
   const r=rx;r.got+=d.byteLength;
   if(r.w){
     r.chain=r.chain.then(()=>r.w.write(d)).then(()=>{r.wr+=d.byteLength;if(r.wr-r.la>=4<<20){r.la=r.wr;send({t:'a',n:r.wr})}});
@@ -180,6 +193,14 @@ function chunk(d){
 }
 async function finish(){
   const r=rx;rx=null;
+  if(r.fp){
+    r.chain=r.chain.then(()=>r.w&&r.w.close()).catch(()=>{r.bad=1}).then(()=>{
+      if(r.bad)RF.bad=(RF.bad||0)+1;
+      RF.n++;send({t:'a',n:RF.wr||0,k:RF.n});
+      if(RF.n>=RF.c){const t=RF.total,d=performance.now()-RF.t0;RF.up(t,t,t/1048576/Math.max(d/1000,.001),RF.bad?'⚠ '+RF.bad+'টি ফাইল সেভ হয়নি':'✔ ফোল্ডার সেভ হয়েছে')}
+    });
+    return;
+  }
   const sp=()=>r.got/1048576/Math.max((performance.now()-r.t0)/1000,.001);
   if(r.w){
     try{await r.chain;await r.w.close();r.up(r.s,r.s,sp(),'✔ ডিস্কে সেভ হয়েছে');folderDone(r)}
